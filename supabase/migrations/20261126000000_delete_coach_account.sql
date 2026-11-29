@@ -88,7 +88,7 @@ begin
 
   select p.role, p.team_id into v_role, v_team
   from public.profiles p
-  where p.id = v_uid;
+  where p.id::text = v_uid::text;
 
   if v_role is null then
     raise exception 'No profile found for this account.';
@@ -104,28 +104,28 @@ begin
 
   -- ── Collect what we are about to destroy, before we destroy it ───────────
   select au.email into v_email from auth.users au where au.id = v_uid;
-  select t.name  into v_teamname from public.teams t where t.id = v_team;
+  select t.name  into v_teamname from public.teams t where t.id::text = v_team::text;
 
   select array_agg(p.id) into v_players
-  from public.players p where p.team_id = v_team;
+  from public.players p where p.team_id::text = v_team::text;
   v_players := coalesce(v_players, '{}');
 
   select array_agg(e.id) into v_events
-  from public.events e where e.team_id = v_team;
+  from public.events e where e.team_id::text = v_team::text;
   v_events := coalesce(v_events, '{}');
 
   -- Every parent profile on this team. The coach is excluded here and added
   -- to v_users separately, so the coach is always last to go.
   select array_agg(p.id) into v_parents
   from public.profiles p
-  where p.team_id = v_team and p.id <> v_uid;
+  where p.team_id::text = v_team::text and p.id::text <> v_uid::text;
   v_parents := coalesce(v_parents, '{}');
 
   v_users := v_parents || v_uid;
 
   select s.stripe_subscription_id into v_stripe
   from public.subscriptions s
-  where s.user_id = v_uid
+  where s.user_id::text = v_uid::text
   limit 1;
 
   -- ── Write the audit row first ───────────────────────────────────────────
@@ -146,6 +146,11 @@ begin
   -- renamed or never created is skipped instead of aborting the whole run.
   --
   -- Order is children first, then parents, then the team itself.
+  --
+  -- Every id comparison in this function is made as text on both sides. Some
+  -- tables store ids as uuid and some as text, and Postgres will not compare
+  -- the two directly ("operator does not exist: text = uuid"). Comparing as
+  -- text works for both.
 
   for r in
     select * from (values
@@ -217,21 +222,21 @@ begin
 
     if r.idset = 'team' then
       if v_team is not null then
-        execute format('delete from public.%I where %I = $1', r.tbl, r.col)
+        execute format('delete from public.%I where %I::text = $1::text', r.tbl, r.col)
           using v_team;
       end if;
     elsif r.idset = 'players' then
       if array_length(v_players,1) > 0 then
-        execute format('delete from public.%I where %I = any($1)', r.tbl, r.col)
+        execute format('delete from public.%I where %I::text = any($1::text[])', r.tbl, r.col)
           using v_players;
       end if;
     elsif r.idset = 'events' then
       if array_length(v_events,1) > 0 then
-        execute format('delete from public.%I where %I = any($1)', r.tbl, r.col)
+        execute format('delete from public.%I where %I::text = any($1::text[])', r.tbl, r.col)
           using v_events;
       end if;
     elsif r.idset = 'users' then
-      execute format('delete from public.%I where %I = any($1)', r.tbl, r.col)
+      execute format('delete from public.%I where %I::text = any($1::text[])', r.tbl, r.col)
         using v_users;
     end if;
   end loop;
@@ -247,7 +252,7 @@ begin
 
   -- Finally the team itself, if there was one.
   if v_team is not null then
-    delete from public.teams where id = v_team;
+    delete from public.teams where id::text = v_team::text;
   end if;
 
   -- ── Hand the edge function what it needs to finish up ───────────────────
